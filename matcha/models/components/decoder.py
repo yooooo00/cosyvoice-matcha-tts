@@ -2,7 +2,7 @@ import math
 from typing import Optional
 
 import torch
-import torch.nn as nn  # pylint: disable=consider-using-from-import
+import torch.nn as nn
 import torch.nn.functional as F
 from conformer import ConformerBlock
 from diffusers.models.activations import get_activation
@@ -15,6 +15,8 @@ class SinusoidalPosEmb(torch.nn.Module):
     def __init__(self, dim):
         super().__init__()
         self.dim = dim
+        half_dim = dim // 2
+        self.emb_t = -(math.log(10000) / (half_dim - 1))
         assert self.dim % 2 == 0, "SinusoidalPosEmb requires dim to be even"
 
     def forward(self, x, scale=1000):
@@ -22,11 +24,20 @@ class SinusoidalPosEmb(torch.nn.Module):
             x = x.unsqueeze(0)
         device = x.device
         half_dim = self.dim // 2
-        emb = math.log(10000) / (half_dim - 1)
-        emb = torch.exp(torch.arange(half_dim, device=device).float() * -emb)
+        # emb = math.log(10000) / (half_dim - 1)
+        # print('==================')
+        # print(emb)
+        emb = torch.exp(torch.arange(half_dim, device=device).float() * self.emb_t)
         emb = scale * x.unsqueeze(1) * emb.unsqueeze(0)
         emb = torch.cat((emb.sin(), emb.cos()), dim=-1)
         return emb
+
+class Mish(nn.Module):
+    def __init__(self):
+        super().__init__()
+    
+    def forward(self, x):
+        return x * torch.tanh(torch.log(1 + torch.exp(x)))
 
 
 class Block1D(torch.nn.Module):
@@ -35,7 +46,9 @@ class Block1D(torch.nn.Module):
         self.block = torch.nn.Sequential(
             torch.nn.Conv1d(dim, dim_out, 3, padding=1),
             torch.nn.GroupNorm(groups, dim_out),
-            nn.Mish(),
+            Mish()
+            # nn.Mish(),
+            # nn.Lambda(lambda x: x * torch.tanh(nn.functional.softplus(x)))
         )
 
     def forward(self, x, mask):
@@ -46,7 +59,8 @@ class Block1D(torch.nn.Module):
 class ResnetBlock1D(torch.nn.Module):
     def __init__(self, dim, dim_out, time_emb_dim, groups=8):
         super().__init__()
-        self.mlp = torch.nn.Sequential(nn.Mish(), torch.nn.Linear(time_emb_dim, dim_out))
+        self.mlp = torch.nn.Sequential(Mish(), torch.nn.Linear(time_emb_dim, dim_out))
+        # self.mlp = torch.nn.Sequential(torch.nn.Linear(time_emb_dim, dim_out))
 
         self.block1 = Block1D(dim, dim_out, groups=groups)
         self.block2 = Block1D(dim_out, dim_out, groups=groups)
